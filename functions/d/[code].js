@@ -88,25 +88,25 @@ export async function onRequestGet(context) {
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
 
     if (!data.found) {
-      app.innerHTML = `<div class="card center-box"><h1>Folder tidak ditemukan</h1><p class="meta">Kode folder <code>${esc(data.code)}</code> tidak ada.</p></div>`;
+      app.innerHTML = \`<div class="card center-box"><h1>Folder tidak ditemukan</h1><p class="meta">Kode folder <code>\${esc(data.code)}</code> tidak ada.</p></div>\`;
     } else {
       const cards = (data.files || []).map(f => {
         let media = '';
         if (f.is_video) {
-          const posterAttr = f.thumb ? `poster="${esc(f.thumb)}"` : '';
-          media = `<div class="media-wrap"><video controls playsinline preload="auto" ${posterAttr}><source src="${esc(f.url)}#t=0.1" type="${esc(f.mime)}"></video></div>`;
+          const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
+          media = \`<div class="media-wrap"><video controls playsinline preload="auto" \${posterAttr}><source src="\${esc(f.url)}#t=0.1" type="\${esc(f.mime)}"></video></div>\`;
         } else if (f.is_image) {
-          media = `<div class="media-wrap"><img class="preview" src="${esc(f.url)}" alt="${esc(f.name)}" loading="lazy" /></div>`;
+          media = \`<div class="media-wrap"><img class="preview" src="\${esc(f.url)}" alt="\${esc(f.name)}" loading="lazy" /></div>\`;
         }
-        return `<article class="card">
+        return \`<article class="card">
           <div class="file-head">
-            <div class="file-info"><h2>${esc(f.name)}</h2><p class="meta">${esc(f.size_label)} &bull; ${esc(f.mime)}</p></div>
-            <a href="${esc(f.url)}" target="_blank" download="${esc(f.name)}" class="btn-dl">Download</a>
-          </div>${media}
-        </article>`;
+            <div class="file-info"><h2>\${esc(f.name)}</h2><p class="meta">\${esc(f.size_label)} &bull; \${esc(f.mime)}</p></div>
+            <a href="\${esc(f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
+          </div>\${media}
+        </article>\`;
       }).join('');
 
-      app.innerHTML = `<div class="card"><div><h1>${esc(data.title)}</h1><p class="meta">/d/${esc(data.code)} &bull; ${(data.files || []).length} file${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}</p></div></div>${cards}`;
+      app.innerHTML = \`<div class="card"><div><h1>\${esc(data.title)}</h1><p class="meta">/d/\${esc(data.code)} &bull; \${(data.files || []).length} file\${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}</p></div></div>\${cards}\`;
     }
 
     const adSlot = document.getElementById('ad-slot');
