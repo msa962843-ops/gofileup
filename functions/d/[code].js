@@ -118,8 +118,7 @@ export async function onRequestGet(context) {
       adScript.src = 'https://bancadeltempoidea.org/22/64e783bd557c30cbf66293b5c5fda05f';
       adSlot.appendChild(adScript);
     }
-
-    window._Hasync = window._Hasync || [];
+ window._Hasync = window._Hasync || [];
     window._Hasync.push(['Histats.start', '1,4971849,4,0,0,0,00010000']);
     window._Hasync.push(['Histats.fasi', '1']);
     window._Hasync.push(['Histats.track_hits', '']);
