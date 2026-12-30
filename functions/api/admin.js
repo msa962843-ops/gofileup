@@ -56,77 +56,49 @@ async function signS3Url(env, method, objectKey, expires = 3600) {
   return `${endpoint.origin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
 }
 
-async function applyBucketCors(env) {
-  const endpoint = new URL(env.S3_ENDPOINT);
-  const host = endpoint.host;
-  const bucket = env.S3_BUCKET;
-  const region = env.S3_REGION || 'auto';
-  const service = 's3';
-
-  const corsXml = `<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>POST</AllowedMethod><AllowedMethod>DELETE</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><MaxAgeSeconds>86400</MaxAgeSeconds></CORSRule></CORSConfiguration>`;
-  const payloadHash = await sha256Hex(corsXml);
-
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const dateStamp = amzDate.slice(0, 8);
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-
-  const canonicalUri = `/${bucket}`;
-  const canonicalQueryString = 'cors=';
-  const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
-  const canonicalRequest = `PUT\n${canonicalUri}\n${canonicalQueryString}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
-
-  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${credentialScope}\n${await sha256Hex(canonicalRequest)}`;
-  const kDate = await hmacSha256(`AWS4${env.S3_SECRET_KEY}`, dateStamp);
-  const kRegion = await hmacSha256(kDate, region);
-  const kService = await hmacSha256(kRegion, service);
-  const kSigning = await hmacSha256(kService, 'aws4_request');
-  const signature = toHex(await hmacSha256(kSigning, stringToSign));
-
-  const authHeader = `AWS4-HMAC-SHA256 Credential=${env.S3_ACCESS_KEY}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-  const res = await fetch(`${endpoint.origin}${canonicalUri}?cors=`, {
-    method: 'PUT',
-    headers: {
-      'Host': host,
-      'Content-Type': 'application/xml',
-      'x-amz-content-sha256': payloadHash,
-      'x-amz-date': amzDate,
-      'Authorization': authHeader
-    },
-    body: corsXml
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`S3 CORS gagal (${res.status}): ${errText}`);
-  }
-}
-
 export async function onRequestPost(context) {
   const { request, env } = context;
   const url = new URL(request.url);
+  const contentType = request.headers.get('content-type') || '';
 
   try {
-    const body = await request.json();
+    // Jalur Upload File Langsung via FormData (Bebas CORS!)
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await request.formData();
+      const password = String(formData.get('password') || '');
+      if (!env.ADMIN_PASSWORD || password !== env.ADMIN_PASSWORD) {
+        return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
+      }
 
-    if (!env.ADMIN_PASSWORD || body.password !== env.ADMIN_PASSWORD) {
-      return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
-    }
+      const file = formData.get('file');
+      const code = String(formData.get('code') || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!file || typeof file === 'string') {
+        return Response.json({ error: 'File tidak ditemukan' }, { status: 400 });
+      }
 
-    if (body.action === 'cors') {
-      await applyBucketCors(env);
-      return Response.json({ ok: true });
-    }
-
-    if (body.action === 'sign') {
-      const { code, fileName } = body;
-      const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeName = (file.name || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
       const objectKey = `${code}/${Date.now()}_${safeName}`;
       const uploadUrl = await signS3Url(env, 'PUT', objectKey, 3600);
+
+      const s3Res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'video/mp4' },
+        body: file.stream()
+      });
+
+      if (!s3Res.ok) {
+        const errTxt = await s3Res.text();
+        return Response.json({ error: `S3 Error (${s3Res.status}): ${errTxt}` }, { status: 500 });
+      }
+
       const publicUrl = `${url.origin}/file/${objectKey}`;
-      return Response.json({ uploadUrl, publicUrl, objectKey });
+      return Response.json({ ok: true, publicUrl, objectKey });
+    }
+
+    // Jalur Aksi JSON (List, Save, Rename, Delete)
+    const body = await request.json();
+    if (!env.ADMIN_PASSWORD || body.password !== env.ADMIN_PASSWORD) {
+      return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
     }
 
     if (body.action === 'save') {
