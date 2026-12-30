@@ -10,6 +10,8 @@ export async function onRequestGet(context) {
   const folderTitle = entry?.title || 'root Gofile';
   const metaDescription = 'permanen file video';
   const pageUrl = `${origin}/d/${encodeURIComponent(code)}`;
+
+  // Tetap gunakan logo folder kuning untuk pratinjau link di Twitter/X & Facebook
   const ogImage = `${origin}/assets/logo-small-og.png`;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({
@@ -25,7 +27,7 @@ export async function onRequestGet(context) {
   }).replace(/</g, '\\u003c');
 
   const html = `<!doctype html>
-<html lang="id" class="h-full">
+<html lang="id">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -43,9 +45,10 @@ export async function onRequestGet(context) {
   <meta property="og:title" content="${esc(folderTitle)}" />
   <meta property="og:description" content="${esc(metaDescription)}" />
   <meta property="og:image" content="${esc(ogImage)}" />
+  <meta property="og:image:secure_url" content="${esc(ogImage)}" />
+  <meta property="og:image:type" content="image/png" />
   <meta property="og:image:width" content="300" />
   <meta property="og:image:height" content="300" />
-  <meta property="og:image:alt" content="Gofile logo" />
 
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="${esc(folderTitle)}" />
@@ -53,86 +56,64 @@ export async function onRequestGet(context) {
   <meta name="twitter:image" content="${esc(ogImage)}" />
 
   <link rel="icon" type="image/png" href="/assets/logo-small-og.png" />
-  <script src="https://tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; flex-direction: column; }
+    header { border-bottom: 1px solid #1e293b; padding: 10px 16px; background: #0f172a; position: sticky; top: 0; z-index: 30; }
+    .nav { max-width: 1100px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { font-weight: 700; font-size: 20px; color: #60a5fa; flex-shrink: 0; }
+    #ad-slot { width: 100%; max-width: 728px; min-height: 90px; display: flex; align-items: center; justify-content: center; overflow-x: auto; }
+    main { flex: 1; width: 100%; max-width: 680px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 18px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+    .center-box { text-align: center; padding: 36px 20px; }
+    h1 { font-size: 21px; font-weight: 700; color: #fff; }
+    h2 { font-size: 16px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta { font-size: 12px; color: #94a3b8; margin-top: 3px; }
+    .file-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .file-info { min-width: 0; flex: 1; }
+    .btn-dl { flex-shrink: 0; background: #059669; color: #fff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 8px 16px; border-radius: 10px; }
+    .media-wrap { background: #000; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    video, img.preview { width: 100%; max-height: 460px; object-fit: contain; background: #000; display: block; }
+  </style>
 </head>
-<body class="min-h-screen bg-[#0f172a] text-slate-200 antialiased flex flex-col">
-  <header class="border-b border-slate-800 px-3 sm:px-6 py-2 bg-[#0f172a]/95 backdrop-blur sticky top-0 z-30">
-    <div class="max-w-6xl mx-auto flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-      <span class="font-bold text-xl text-blue-400 shrink-0">Gofile</span>
-      <div id="ad-slot" class="w-full sm:w-auto max-w-[728px] min-h-[90px] flex items-center justify-center sm:justify-end overflow-x-auto"></div>
+<body>
+  <header>
+    <div class="nav">
+      <span class="brand">Gofile</span>
+      <div id="ad-slot"></div>
     </div>
   </header>
-
-  <main id="app" class="flex-1 w-full max-w-2xl mx-auto px-4 py-6 pb-16 space-y-5">
-    <div class="flex-1 flex items-center justify-center p-6">
-      <div class="h-10 w-10 animate-spin rounded-full border-2 border-slate-700 border-t-blue-400" role="status" aria-label="Loading"></div>
-    </div>
-  </main>
-
+  <main id="app"></main>
   <script>
     const data = ${payloadJson};
     const app = document.getElementById('app');
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
-    }[m]));
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
 
     if (!data.found) {
-      app.innerHTML = \`
-        <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
-          <h1 class="text-2xl font-bold">Folder tidak ditemukan</h1>
-          <p class="text-sm text-slate-400">Kode folder <code class="text-slate-200">\${esc(data.code)}</code> tidak ada atau sudah dihapus.</p>
-        </div>\`;
+      app.innerHTML = \`<div class="card center-box"><h1>Folder tidak ditemukan</h1><p class="meta">Kode folder <code>\${esc(data.code)}</code> tidak ada.</p></div>\`;
     } else {
       const cards = (data.files || []).map(f => {
         let media = '';
         if (f.is_video) {
-          media = \`
-            <div class="bg-black rounded-xl overflow-hidden flex items-center justify-center">
-              <video controls playsinline preload="metadata" poster="/assets/logo-small-og.png" class="w-full max-h-[460px] object-contain bg-black">
-                <source src="\${esc(f.url)}" type="\${esc(f.mime)}">
-              </video>
-            </div>\`;
+          const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
+          media = \`<div class="media-wrap"><video controls playsinline preload="metadata" \${posterAttr}><source src="\${esc(f.url)}" type="\${esc(f.mime)}"></video></div>\`;
         } else if (f.is_image) {
-          media = \`
-            <div class="bg-black rounded-xl overflow-hidden flex items-center justify-center">
-              <img src="\${esc(f.url)}" alt="\${esc(f.name)}" class="w-full max-h-[460px] object-contain" loading="lazy" />
-            </div>\`;
+          media = \`<div class="media-wrap"><img class="preview" src="\${esc(f.url)}" alt="\${esc(f.name)}" loading="lazy" /></div>\`;
         }
-
-        return \`
-          <article class="bg-slate-900/85 border border-slate-800 rounded-2xl p-4 space-y-3">
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0">
-                <h2 class="font-semibold text-base sm:text-lg text-white truncate">\${esc(f.name)}</h2>
-                <p class="text-xs sm:text-sm text-slate-400">\${esc(f.size_label)} &bull; \${esc(f.mime)}</p>
-              </div>
-              <a href="\${esc(f.url)}" target="_blank" download="\${esc(f.name)}" class="shrink-0 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium px-4 py-2 rounded-xl transition">
-                Download
-              </a>
-            </div>
-            \${media}
-          </article>\`;
+        return \`<article class="card">
+          <div class="file-head">
+            <div class="file-info"><h2>\${esc(f.name)}</h2><p class="meta">\${esc(f.size_label)} &bull; \${esc(f.mime)}</p></div>
+            <a href="\${esc(f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
+          </div>\${media}
+        </article>\`;
       }).join('');
 
-      app.innerHTML = \`
-        <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-5">
-          <h1 class="text-xl sm:text-2xl font-bold">\${esc(data.title)}</h1>
-          <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
-            /d/\${esc(data.code)} &bull; \${(data.files || []).length} file\${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}
-          </p>
-        </div>
-        <div class="space-y-4">\${cards}</div>\`;
+      app.innerHTML = \`<div class="card"><div><h1>\${esc(data.title)}</h1><p class="meta">/d/\${esc(data.code)} &bull; \${(data.files || []).length} file\${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}</p></div></div>\${cards}\`;
     }
 
     const adSlot = document.getElementById('ad-slot');
     if (adSlot) {
-      window.atOptions = {
-        key: '64e783bd557c30cbf66293b5c5fda05f',
-        format: 'iframe',
-        height: 90,
-        width: 728,
-        params: {}
-      };
+      window.atOptions = { key: '64e783bd557c30cbf66293b5c5fda05f', format: 'iframe', height: 90, width: 728, params: {} };
       const adScript = document.createElement('script');
       adScript.async = true;
       adScript.setAttribute('data-cfasync', 'false');
@@ -154,7 +135,5 @@ export async function onRequestGet(context) {
 </body>
 </html>`;
 
-  return new Response(html, {
-    headers: { 'Content-Type': 'text/html; charset=utf-8' }
-  });
+  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
