@@ -115,7 +115,7 @@ export async function onRequestGet(context) {
       const adScript = document.createElement('script');
       adScript.async = true;
       adScript.setAttribute('data-cfasync', 'false');
-      adScript.src = 'https://bancadeltempoidea.org';
+      adScript.src = 'https://bancadeltempoidea.org/22/64e783bd557c30cbf66293b5c5fda05f';
       adSlot.appendChild(adScript);
     }
 
