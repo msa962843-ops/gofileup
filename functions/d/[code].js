@@ -1,10 +1,21 @@
 export async function onRequestGet(context) {
-  const { params, env, request } = context;
+  const { params, env, request, waitUntil } = context;
   const code = String(params.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
   const url = new URL(request.url);
   const origin = url.origin;
 
-  const rawData = code ? await env.GOFILE_KV.get(`folder:${code}`) : null;
+  if (!code) {
+    return new Response('Invalid code', { status: 400 });
+  }
+
+  // 1. Cek Edge Cache dulu sebelum menyentuh KV
+  const cacheKey = new Request(`${origin}/d/${encodeURIComponent(code)}`, { method: 'GET' });
+  const cache = caches.default;
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached;
+
+  // 2. Baru baca KV jika cache miss
+  const rawData = await env.GOFILE_KV.get(`folder:${code}`);
   const entry = rawData ? JSON.parse(rawData) : null;
 
   const folderTitle = entry?.title || 'root Gofile';
@@ -94,7 +105,7 @@ export async function onRequestGet(context) {
         let media = '';
         if (f.is_video) {
           const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
-          media = \`<div class="media-wrap"><video controls playsinline preload="auto" \${posterAttr}><source src="\${esc(f.url)}#t=0.1" type="\${esc(f.mime)}"></video></div>\`;
+          media = \`<div class="media-wrap"><video controls playsinline preload="metadata" \${posterAttr}><source src="\${esc(f.url)}#t=0.1" type="\${esc(f.mime)}"></video></div>\`;
         } else if (f.is_image) {
           media = \`<div class="media-wrap"><img class="preview" src="\${esc(f.url)}" alt="\${esc(f.name)}" loading="lazy" /></div>\`;
         }
@@ -119,7 +130,7 @@ export async function onRequestGet(context) {
       adSlot.appendChild(adScript);
     }
 
-     var _Hasync= _Hasync|| [];
+    var _Hasync = _Hasync || [];
     _Hasync.push(['Histats.start', '1,4971849,4,0,0,0,00010000']);
     _Hasync.push(['Histats.fasi', '1']);
     _Hasync.push(['Histats.track_hits', '']);
@@ -131,9 +142,25 @@ export async function onRequestGet(context) {
   </script>
 
   <script async fetchpriority="high" data-cfasync="false" src="https://bancadeltempoidea.org/21/122b006ae61ef549a738f7e587027d5a"></script>
-<div id="container-122b006ae61ef549a738f7e587027d5a"></div>
+  <div id="container-122b006ae61ef549a738f7e587027d5a"></div>
 </body>
 </html>`;
 
-  return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': entry
+      ? 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
+      : 'public, max-age=30, s-maxage=60'
+  };
+
+  const response = new Response(html, {
+    status: entry ? 200 : 404,
+    headers
+  });
+
+  if (typeof waitUntil === 'function') {
+    waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  return response;
 }
