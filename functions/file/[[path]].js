@@ -18,29 +18,51 @@ function toHex(buffer) {
   return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+function encodeS3Key(key) {
+  return key
+    .split('/')
+    .filter(Boolean)
+    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join('/');
+}
+
 export async function onRequestGet(context) {
-  const { params, env } = context;
-  const objectKey = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
-  if (!objectKey) return new Response('Not found', { status: 404 });
+  const { params, env, request, waitUntil } = context;
+  const rawPath = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
+  const objectKey = rawPath.replace(/^\/+/, '').replace(/\.\./g, '');
+
+  if (!objectKey) {
+    return new Response('Not found', { status: 404 });
+  }
 
   const endpoint = new URL(env.S3_ENDPOINT);
-  const host = endpoint.host;
   const bucket = env.S3_BUCKET;
   const region = env.S3_REGION || 'auto';
   const service = 's3';
 
+  const encodedKey = encodeS3Key(objectKey);
+  const canonicalUri = `/${bucket}/${encodedKey}`;
+  const host = endpoint.host;
+
+  // 1. Cek Edge Cache untuk respons 302 (lebih pendek dari X-Amz-Expires)
+  const cache = caches.default;
+  const cacheKey = new Request(`${new URL(request.url).origin}/file/${encodedKey}`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached;
+
+  // 2. Hitung AWS SigV4 Presigned URL hanya saat cache miss
+  const expiresSec = 14400; // 4 jam
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const credential = `${env.S3_ACCESS_KEY}/${credentialScope}`;
 
-  const canonicalUri = `/${bucket}/${objectKey}`;
   const queryParams = new URLSearchParams({
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': credential,
     'X-Amz-Date': amzDate,
-    'X-Amz-Expires': '14400',
+    'X-Amz-Expires': String(expiresSec),
     'X-Amz-SignedHeaders': 'host'
   });
   queryParams.sort();
@@ -57,5 +79,19 @@ export async function onRequestGet(context) {
   const signature = toHex(await hmacSha256(kSigning, stringToSign));
 
   const signedGetUrl = `${endpoint.origin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
-  return Response.redirect(signedGetUrl, 302);
+
+  const response = new Response(null, {
+    status: 302,
+    headers: {
+      'Location': signedGetUrl,
+      'Cache-Control': 'public, max-age=600, s-maxage=900',
+      'X-Robots-Tag': 'noindex, nofollow'
+    }
+  });
+
+  if (typeof waitUntil === 'function') {
+    waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  return response;
 }
