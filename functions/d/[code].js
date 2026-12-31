@@ -1,3 +1,32 @@
+function resolveDirectS3Url(rawUrl, env) {
+  if (!rawUrl) return '';
+  const str = String(rawUrl).trim();
+
+  // Jika sudah URL penuh (misal URL S3 langsung), pakai apa adanya
+  if (/^https?:\/\//i.test(str)) return str;
+
+  // Ambil object key dari format "/file/<key>" atau "<key>"
+  const cleanKey = str
+    .replace(/^\/?file\//i, '')
+    .replace(/^\/+/, '')
+    .split('?')[0];
+
+  if (!cleanKey) return str;
+
+  // Prioritas 1: base URL publik eksplisit (misal https://awan-s3-73-abdebe.s3.awan.co.id)
+  if (env.S3_PUBLIC_BASE_URL) {
+    return `${env.S3_PUBLIC_BASE_URL.replace(/\/+$/, '')}/${cleanKey}`;
+  }
+
+  // Prioritas 2: path-style dari S3_ENDPOINT + S3_BUCKET
+  if (env.S3_ENDPOINT && env.S3_BUCKET) {
+    const endpoint = env.S3_ENDPOINT.replace(/\/+$/, '');
+    return `${endpoint}/${env.S3_BUCKET}/${cleanKey}`;
+  }
+
+  return str;
+}
+
 export async function onRequestGet(context) {
   const { params, env, request, waitUntil } = context;
   const code = String(params.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -27,12 +56,19 @@ export async function onRequestGet(context) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
   }[m]));
 
+  // 3. Arahkan semua URL file & thumbnail langsung ke S3 Awan (bypass /file/)
+  const normalizedFiles = (entry?.files || []).map((f) => ({
+    ...f,
+    url: resolveDirectS3Url(f?.url || f?.key || f?.path || '', env),
+    thumb: f?.thumb ? resolveDirectS3Url(f.thumb, env) : ''
+  }));
+
   const payloadJson = JSON.stringify({
     found: Boolean(entry),
     code,
     title: folderTitle,
     created_at: entry?.created_at || '',
-    files: entry?.files || []
+    files: normalizedFiles
   }).replace(/</g, '\\u003c');
 
   const html = `<!doctype html>
