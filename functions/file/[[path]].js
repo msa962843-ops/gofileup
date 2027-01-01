@@ -146,7 +146,7 @@ async function createPresignedUrl({
   return `${urlObj.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
 }
 
-export async function onRequestGet(context) {
+async function handleFileRequest(context, isHead = false) {
   const { params, env, request } = context;
 
   if (
@@ -155,12 +155,12 @@ export async function onRequestGet(context) {
     !env.S3_ACCESS_KEY ||
     !env.S3_SECRET_KEY
   ) {
-    return new Response("Konfigurasi S3 belum lengkap", { status: 500 });
+    return new Response(isHead ? null : "Konfigurasi S3 belum lengkap", { status: 500 });
   }
 
   const decodedKey = safeDecodePath(params.path);
   if (!decodedKey) {
-    return new Response("Path kosong", { status: 400 });
+    return new Response(isHead ? null : "Path kosong", { status: 400 });
   }
 
   const reqUrl = new URL(request.url);
@@ -173,7 +173,7 @@ export async function onRequestGet(context) {
     { method: "GET" }
   );
 
-  if (!bypassCache) {
+  if (!bypassCache && !isHead) {
     const cached = await cache.match(cacheKey);
     if (cached) {
       return cached;
@@ -195,7 +195,7 @@ export async function onRequestGet(context) {
       forceDownload,
     });
   } catch {
-    return new Response("Gagal membuat presigned URL", { status: 500 });
+    return new Response(isHead ? null : "Gagal membuat presigned URL", { status: 500 });
   }
 
   const mime = getMimeFromKey(decodedKey);
@@ -211,8 +211,16 @@ export async function onRequestGet(context) {
     },
   });
 
-  if (!bypassCache) {
+  if (!bypassCache && !isHead) {
     context.waitUntil(cache.put(cacheKey, res.clone()));
   }
   return res;
+}
+
+export async function onRequestGet(context) {
+  return handleFileRequest(context, false);
+}
+
+export async function onRequestHead(context) {
+  return handleFileRequest(context, true);
 }
