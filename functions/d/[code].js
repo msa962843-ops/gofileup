@@ -46,22 +46,14 @@ export async function onRequestGet(context) {
 
   const cacheKey = new Request(`${origin}/d/${encodeURIComponent(code)}`, { method: 'GET' });
   const cache = caches.default;
-  if (!bypassCache && cache) {
-    try {
-      const cached = await cache.match(cacheKey);
-      if (cached) return cached;
-    } catch {
-      // Abaikan error cache API
-    }
+  if (!bypassCache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
   }
 
-  const kv = env?.GOFILE_KV;
-  let rawData = null;
-  if (kv && typeof kv.get === 'function') {
-    rawData = await kv.get(`folder:${code}`);
-    if (!rawData) rawData = await kv.get(`d:${code}`);
-    if (!rawData) rawData = await kv.get(code);
-  }
+  let rawData = await env.GOFILE_KV.get(`folder:${code}`);
+  if (!rawData) rawData = await env.GOFILE_KV.get(`d:${code}`);
+  if (!rawData) rawData = await env.GOFILE_KV.get(code);
 
   let entry = null;
   if (rawData) {
@@ -185,7 +177,7 @@ export async function onRequestGet(context) {
         if (f.is_video || /\\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) {
           const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
           media = \`<div class="media-wrap">
-            <video id="vid-\${idx}" controls playsinline preload="auto" \${posterAttr}>
+            <video id="vid-\${idx}" controls playsinline preload="metadata" \${posterAttr}>
               <source src="\${esc(f.url)}">
             </video>
             <div id="vid-err-\${idx}" class="vid-fallback">
@@ -209,20 +201,9 @@ export async function onRequestGet(context) {
         const vid = document.getElementById('vid-' + idx);
         const errBox = document.getElementById('vid-err-' + idx);
         if (!vid) return;
-
         const showFallback = () => {
           if (errBox) errBox.style.display = 'block';
         };
-
-        let nudged = false;
-        vid.addEventListener('loadedmetadata', () => {
-          if (nudged || !isFinite(vid.duration) || vid.duration <= 0.2) return;
-          if (vid.readyState < 2) {
-            nudged = true;
-            try { vid.currentTime = Math.min(0.1, vid.duration / 2); } catch {}
-          }
-        }, { once: true });
-
         vid.addEventListener('error', showFallback, true);
         const src = vid.querySelector('source');
         if (src) src.addEventListener('error', showFallback, true);
@@ -261,7 +242,7 @@ export async function onRequestGet(context) {
       ? 'no-store'
       : entry
         ? 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
-        : 'no-store'
+        : 'public, max-age=30, s-maxage=60'
   };
 
   const response = new Response(html, {
@@ -269,7 +250,7 @@ export async function onRequestGet(context) {
     headers
   });
 
-  if (!bypassCache && entry && cache && typeof waitUntil === 'function') {
+  if (!bypassCache && typeof waitUntil === 'function') {
     waitUntil(cache.put(cacheKey, response.clone()));
   }
 
