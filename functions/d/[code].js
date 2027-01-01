@@ -2,10 +2,8 @@ function resolveDirectS3Url(rawUrl, env) {
   if (!rawUrl) return '';
   const str = String(rawUrl).trim();
 
-  // Jika sudah URL penuh (misal URL S3 langsung), pakai apa adanya
   if (/^https?:\/\//i.test(str)) return str;
 
-  // Ambil object key dari format "/file/<key>" atau "<key>"
   const cleanKey = str
     .replace(/^\/?file\//i, '')
     .replace(/^\/+/, '')
@@ -13,12 +11,10 @@ function resolveDirectS3Url(rawUrl, env) {
 
   if (!cleanKey) return str;
 
-  // Prioritas 1: base URL publik eksplisit (misal https://awan-s3-73-abdebe.s3.awan.co.id)
   if (env.S3_PUBLIC_BASE_URL) {
     return `${env.S3_PUBLIC_BASE_URL.replace(/\/+$/, '')}/${cleanKey}`;
   }
 
-  // Prioritas 2: path-style dari S3_ENDPOINT + S3_BUCKET
   if (env.S3_ENDPOINT && env.S3_BUCKET) {
     const endpoint = env.S3_ENDPOINT.replace(/\/+$/, '');
     return `${endpoint}/${env.S3_BUCKET}/${cleanKey}`;
@@ -32,20 +28,31 @@ export async function onRequestGet(context) {
   const code = String(params.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
   const url = new URL(request.url);
   const origin = url.origin;
+  const bypassCache = url.searchParams.get('nocache') === '1';
 
   if (!code) {
     return new Response('Invalid code', { status: 400 });
   }
 
-  // 1. Cek Edge Cache dulu sebelum menyentuh KV
   const cacheKey = new Request(`${origin}/d/${encodeURIComponent(code)}`, { method: 'GET' });
   const cache = caches.default;
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached;
+  if (!bypassCache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
+  }
 
-  // 2. Baru baca KV jika cache miss
-  const rawData = await env.GOFILE_KV.get(`folder:${code}`);
-  const entry = rawData ? JSON.parse(rawData) : null;
+  let rawData = await env.GOFILE_KV.get(`folder:${code}`);
+  if (!rawData) rawData = await env.GOFILE_KV.get(`d:${code}`);
+  if (!rawData) rawData = await env.GOFILE_KV.get(code);
+
+  let entry = null;
+  if (rawData) {
+    try {
+      entry = JSON.parse(rawData);
+    } catch {
+      entry = null;
+    }
+  }
 
   const folderTitle = entry?.title || 'root Gofile';
   const metaDescription = 'permanen file video';
@@ -56,12 +63,23 @@ export async function onRequestGet(context) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
   }[m]));
 
-  // 3. Arahkan semua URL file & thumbnail langsung ke S3 Awan (bypass /file/)
-  const normalizedFiles = (entry?.files || []).map((f) => ({
-    ...f,
-    url: resolveDirectS3Url(f?.url || f?.key || f?.path || '', env),
-    thumb: f?.thumb ? resolveDirectS3Url(f.thumb, env) : ''
-  }));
+  const normalizedFiles = (entry?.files || []).map((f) => {
+    const rawSource = f?.key || f?.path || f?.url || '';
+    const directUrl = resolveDirectS3Url(rawSource, env);
+    const cleanKey = String(rawSource)
+      .replace(/^https?:\/\/[^/]+\//i, '')
+      .replace(/^\/?file\//i, '')
+      .replace(/^\/+/, '')
+      .split('?')[0];
+    const fallbackFileUrl = cleanKey ? `${origin}/file/${encodeURIComponent(cleanKey).replace(/%2F/g, '/')}` : directUrl;
+
+    return {
+      ...f,
+      url: directUrl,
+      fallbackUrl: fallbackFileUrl,
+      thumb: f?.thumb ? resolveDirectS3Url(f.thumb, env) : ''
+    };
+  });
 
   const payloadJson = JSON.stringify({
     found: Boolean(entry),
@@ -137,23 +155,40 @@ export async function onRequestGet(context) {
     if (!data.found) {
       app.innerHTML = \`<div class="card center-box"><h1>Folder tidak ditemukan</h1><p class="meta">Kode folder <code>\${esc(data.code)}</code> tidak ada.</p></div>\`;
     } else {
-      const cards = (data.files || []).map(f => {
+      const cards = (data.files || []).map((f, idx) => {
         let media = '';
-        if (f.is_video) {
+        const mime = f.mime || (/\\.mov$/i.test(f.name || '') ? 'video/quicktime' : 'video/mp4');
+        if (f.is_video || /\\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) {
           const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
-          media = \`<div class="media-wrap"><video controls playsinline preload="metadata" \${posterAttr}><source src="\${esc(f.url)}#t=0.1" type="\${esc(f.mime)}"></video></div>\`;
-        } else if (f.is_image) {
+          media = \`<div class="media-wrap"><video id="vid-\${idx}" controls playsinline preload="metadata" \${posterAttr}><source src="\${esc(f.url)}" type="\${esc(mime)}"></video></div>\`;
+        } else if (f.is_image || /\\.(jpe?g|png|webp|gif)$/i.test(f.name || '')) {
           media = \`<div class="media-wrap"><img class="preview" src="\${esc(f.url)}" alt="\${esc(f.name)}" loading="lazy" /></div>\`;
         }
         return \`<article class="card">
           <div class="file-head">
-            <div class="file-info"><h2>\${esc(f.name)}</h2><p class="meta">\${esc(f.size_label)} &bull; \${esc(f.mime)}</p></div>
-            <a href="\${esc(f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
+            <div class="file-info"><h2>\${esc(f.name)}</h2><p class="meta">\${esc(f.size_label || '')} &bull; \${esc(mime)}</p></div>
+            <a href="\${esc(f.fallbackUrl || f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
           </div>\${media}
         </article>\`;
       }).join('');
 
       app.innerHTML = \`<div class="card"><div><h1>\${esc(data.title)}</h1><p class="meta">/d/\${esc(data.code)} &bull; \${(data.files || []).length} file\${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}</p></div></div>\${cards}\`;
+
+      // Fallback otomatis ke /file/<key> (presigned 302) jika direct S3 gagal
+      (data.files || []).forEach((f, idx) => {
+        const vid = document.getElementById('vid-' + idx);
+        if (!vid || !f.fallbackUrl || f.fallbackUrl === f.url) return;
+        let triedFallback = false;
+        vid.addEventListener('error', () => {
+          if (triedFallback) return;
+          triedFallback = true;
+          const src = vid.querySelector('source');
+          if (src) {
+            src.src = f.fallbackUrl;
+            vid.load();
+          }
+        }, true);
+      });
     }
 
     const adSlot = document.getElementById('ad-slot');
@@ -184,9 +219,11 @@ export async function onRequestGet(context) {
 
   const headers = {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': entry
-      ? 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
-      : 'public, max-age=30, s-maxage=60'
+    'Cache-Control': bypassCache
+      ? 'no-store'
+      : entry
+        ? 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
+        : 'public, max-age=30, s-maxage=60'
   };
 
   const response = new Response(html, {
@@ -194,7 +231,7 @@ export async function onRequestGet(context) {
     headers
   });
 
-  if (typeof waitUntil === 'function') {
+  if (!bypassCache && typeof waitUntil === 'function') {
     waitUntil(cache.put(cacheKey, response.clone()));
   }
 
