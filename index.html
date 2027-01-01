@@ -1,198 +1,110 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel - Gofile S3</title>
-  <meta name="robots" content="noindex, nofollow" />
+  <title>Upload Gofileup (.MOV, .MP4, .WEBM)</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; flex-direction: column; }
-    header { border-bottom: 1px solid #1e293b; padding: 14px 16px; background: #0f172a; position: sticky; top: 0; z-index: 30; }
-    .nav { max-width: 720px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; }
-    .brand { font-weight: 700; font-size: 20px; color: #60a5fa; }
-    main { flex: 1; width: 100%; max-width: 640px; margin: 0 auto; padding: 28px 16px; display: flex; flex-direction: column; gap: 20px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
-    .login-card { max-width: 400px; width: 100%; margin: 20px auto; }
-    h1 { font-size: 20px; font-weight: 700; color: #fff; }
-    h2 { font-size: 17px; font-weight: 700; color: #fff; }
-    p.sub { font-size: 13px; color: #94a3b8; }
-    label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 6px; }
-    input[type="password"], input[type="text"] { width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px; font-size: 14px; color: #fff; outline: none; }
-    input[type="password"]:focus, input[type="text"]:focus { border-color: #3b82f6; }
-    input[type="file"] { width: 100%; font-size: 13px; color: #cbd5e1; background: #0f172a; border: 1px dashed #334155; padding: 12px; border-radius: 10px; }
-    button { cursor: pointer; border: none; border-radius: 10px; font-weight: 600; font-size: 14px; padding: 10px 16px; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-blue { background: #2563eb; color: #fff; width: 100%; }
-    .btn-green { background: #059669; color: #fff; width: 100%; }
-    .btn-sm { font-size: 12px; padding: 6px 10px; border-radius: 8px; }
-    .btn-dark { background: #334155; color: #e2e8f0; }
-    .btn-red { background: #dc2626; color: #fff; }
-    .btn-copy { background: #2563eb; color: #fff; }
-    .hidden { display: none !important; }
-    .err { font-size: 12px; color: #f87171; text-align: center; }
-    .status { font-size: 12px; color: #94a3b8; text-align: center; }
-    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .folder-item { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .folder-info { min-width: 0; flex: 1; }
-    .folder-title { font-weight: 600; font-size: 15px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .folder-meta { font-size: 12px; color: #94a3b8; margin-top: 3px; }
-    .actions { display: flex; gap: 6px; flex-shrink: 0; }
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; }
+    .box { max-width: 640px; margin: 0 auto; background: #1e293b; padding: 20px; border-radius: 12px; }
+    label { display: block; margin-top: 12px; font-size: 0.9rem; color: #cbd5e1; }
+    input, button { width: 100%; margin-top: 6px; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; }
+    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; margin-top: 16px; }
+    button:hover { background: #1d4ed8; }
+    .result { margin-top: 16px; padding: 12px; background: #0f172a; border-radius: 8px; word-break: break-all; }
+    a { color: #60a5fa; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="nav">
-      <span class="brand">Gofile Admin S3</span>
-      <button id="logoutBtn" class="btn-sm btn-dark hidden">Keluar</button>
-    </div>
-  </header>
-  <main>
-    <section id="loginBox" class="card login-card">
-      <h1>Login Admin</h1>
-      <p class="sub">Masukkan password admin untuk mengunggah dan mengelola video.</p>
-      <input id="loginPass" type="password" placeholder="Password Admin..." />
-      <button id="loginBtn" class="btn-blue">Masuk</button>
-      <p id="loginErr" class="err"></p>
-    </section>
-    <div id="adminArea" class="hidden" style="display:flex;flex-direction:column;gap:20px;">
-      <section class="card">
-        <h2>Upload Video Baru</h2>
-        <div>
-          <label>Judul Folder (Tampil di Twitter/X)</label>
-          <input id="titleInput" type="text" placeholder="Contoh: Video Viral Terbaru" />
-        </div>
-        <div>
-          <label>Pilih File Video (Bisa pilih banyak sekaligus)</label>
-          <input id="fileInput" type="file" accept="video/*,image/*" multiple />
-        </div>
-        <button id="uploadBtn" class="btn-green">Mulai Upload ke S3</button>
-        <p id="statusText" class="status"></p>
-      </section>
-      <section class="card">
-        <div class="row-between">
-          <h2>Daftar Link Folder</h2>
-          <button id="refreshBtn" class="btn-sm btn-dark">Refresh</button>
-        </div>
-        <div id="folderList" style="display:flex;flex-direction:column;gap:10px;">Memuat daftar...</div>
-      </section>
-    </div>
-  </main>
+  <div class="box">
+    <h2>Upload Video / File</h2>
+    <label>Admin Password
+      <input id="pass" type="password" placeholder="Masukkan ADMIN_PASSWORD" />
+    </label>
+    <label>Judul (opsional)
+      <input id="title" type="text" placeholder="Judul video" />
+    </label>
+    <label>Pilih File (.mov, .mp4, .webm, gambar)
+      <input id="fileInput" type="file" accept="video/mp4,video/quicktime,video/webm,image/*,.mov,.mp4,.webm,.m4v" multiple />
+    </label>
+    <button id="uploadBtn" type="button">Upload</button>
+    <div id="status" class="result" style="display:none;"></div>
+  </div>
+
   <script>
-    let adminPass = localStorage.getItem('admin_s3_pass') || '';
-    const loginBox = document.getElementById('loginBox');
-    const adminArea = document.getElementById('adminArea');
-    const logoutBtn = document.getElementById('logoutBtn');
-    const formatSize = (b) => b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
-
-    async function apiCall(payload) {
-      const res = await fetch('/api/admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: adminPass, ...payload })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Terjadi kesalahan server');
-      return data;
-    }
-
-    async function loadFolders() {
-      const listEl = document.getElementById('folderList');
-      listEl.innerHTML = '<p class="sub">Memuat daftar...</p>';
-      try {
-        const { folders } = await apiCall({ action: 'list' });
-        if (!folders.length) { listEl.innerHTML = '<p class="sub">Belum ada folder yang diunggah.</p>'; return; }
-        listEl.innerHTML = folders.map(f => {
-          const shareUrl = `${window.location.origin}/d/${f.code}`;
-          return `<div class="folder-item">
-            <div class="folder-info">
-              <div class="folder-title">${esc(f.title)}</div>
-              <div class="folder-meta">/d/${esc(f.code)} &bull; ${f.files.length} file &bull; ${esc(f.created_at)}</div>
-            </div>
-            <div class="actions">
-              <button onclick="copyLink('${esc(shareUrl)}')" class="btn-sm btn-copy">Salin Link</button>
-              <button onclick="editTitle('${esc(f.code)}', '${esc(f.title)}')" class="btn-sm btn-dark">Judul</button>
-              <button onclick="deleteFolder('${esc(f.code)}')" class="btn-sm btn-red">Hapus</button>
-            </div>
-          </div>`;
-        }).join('');
-      } catch (err) { listEl.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
-    }
-    window.copyLink = (url) => { navigator.clipboard.writeText(url); alert('Link disalin: ' + url); };
-    window.editTitle = async (code, oldTitle) => {
-      const newTitle = prompt('Masukkan judul baru:', oldTitle);
-      if (!newTitle || !newTitle.trim()) return;
-      try { await apiCall({ action: 'rename', code, title: newTitle.trim() }); loadFolders(); } catch (e) { alert(e.message); }
-    };
-    window.deleteFolder = async (code) => {
-      if (!confirm(`Yakin hapus folder /d/${code} beserta semua file videonya di S3?`)) return;
-      try { await apiCall({ action: 'delete', code }); loadFolders(); } catch (e) { alert(e.message); }
+    const MIME_BY_EXT = {
+      mp4: "video/mp4",
+      m4v: "video/mp4",
+      mov: "video/quicktime",
+      webm: "video/webm",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      png: "image/png",
+      webp: "image/webp",
+      gif: "image/gif",
     };
 
-    async function checkAuth(pass) {
-      adminPass = pass;
-      try {
-        await apiCall({ action: 'list' });
-        localStorage.setItem('admin_s3_pass', pass);
-        loginBox.classList.add('hidden');
-        adminArea.classList.remove('hidden');
-        logoutBtn.classList.remove('hidden');
-        loadFolders();
-      } catch (err) { document.getElementById('loginErr').textContent = err.message; localStorage.removeItem('admin_s3_pass'); }
+    function detectContentType(file) {
+      if (file.type && file.type !== "application/octet-stream") return file.type;
+      const ext = (file.name.split(".").pop() || "").toLowerCase();
+      return MIME_BY_EXT[ext] || "application/octet-stream";
     }
 
-    document.getElementById('loginBtn').addEventListener('click', () => { const p = document.getElementById('loginPass').value.trim(); if (p) checkAuth(p); });
-    logoutBtn.addEventListener('click', () => { localStorage.removeItem('admin_s3_pass'); location.reload(); });
-    document.getElementById('refreshBtn').addEventListener('click', loadFolders);
+    document.getElementById("uploadBtn").addEventListener("click", async () => {
+      const pass = document.getElementById("pass").value.trim();
+      const title = document.getElementById("title").value.trim();
+      const files = [...document.getElementById("fileInput").files];
+      const statusEl = document.getElementById("status");
 
-    document.getElementById('uploadBtn').addEventListener('click', async () => {
-      const files = document.getElementById('fileInput').files;
-      const title = document.getElementById('titleInput').value.trim();
-      const status = document.getElementById('statusText');
-      const btn = document.getElementById('uploadBtn');
-      if (!files.length) return alert('Pilih minimal 1 file!');
-      btn.disabled = true;
-      const code = Math.random().toString(36).substring(2, 9);
-      const uploadedFiles = [];
-
-      try {
-        for (let i = 0; i < files.length; i++) {
-          const f = files[i];
-          status.textContent = `Mengunggah (${i + 1}/${files.length}): ${f.name}...`;
-          const fd = new FormData();
-          fd.append('password', adminPass);
-          fd.append('code', code);
-          fd.append('file', f);
-
-          const upRes = await fetch('/api/admin', { method: 'POST', body: fd });
-          const upData = await upRes.json();
-          if (!upRes.ok) throw new Error(upData.error || 'Gagal mengunggah video');
-
-          uploadedFiles.push({
-            name: f.name,
-            key: upData.objectKey,
-            size_label: formatSize(f.size),
-            mime: f.type || 'video/mp4',
-            url: upData.publicUrl,
-            is_video: f.type.startsWith('video/'),
-            is_image: f.type.startsWith('image/')
-          });
-        }
-        status.textContent = 'Menyimpan folder...';
-        await apiCall({ action: 'save', code, title, files: uploadedFiles });
-        status.textContent = 'Selesai! Link berhasil dibuat.';
-        document.getElementById('fileInput').value = '';
-        document.getElementById('titleInput').value = '';
-        loadFolders();
-      } catch (err) {
-        status.textContent = 'Error: ' + err.message;
-      } finally {
-        btn.disabled = false;
+      if (!pass || files.length === 0) {
+        statusEl.style.display = "block";
+        statusEl.textContent = "Isi password dan pilih minimal 1 file.";
+        return;
       }
-    });
 
-    if (adminPass) checkAuth(adminPass);
+      statusEl.style.display = "block";
+      statusEl.textContent = "Memulai upload...";
+
+      let code = null;
+      let shareUrl = null;
+
+      for (const file of files) {
+        const contentType = detectContentType(file);
+        const presignRes = await fetch("/api/presign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name,
+            contentType,
+            adminPassword: pass,
+            code,
+            title: title || undefined,
+          }),
+        });
+
+        if (!presignRes.ok) {
+          statusEl.textContent = `Gagal presign (${presignRes.status}): ${await presignRes.text()}`;
+          return;
+        }
+
+        const presignData = await presignRes.json();
+        code = presignData.code;
+        shareUrl = presignData.shareUrl;
+
+        const putRes = await fetch(presignData.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: file,
+        });
+
+        if (!putRes.ok) {
+          statusEl.textContent = `Gagal upload ke S3 (${putRes.status}): ${await putRes.text()}`;
+          return;
+        }
+      }
+
+      statusEl.innerHTML = `Selesai! Link share: <a href="${shareUrl}" target="_blank">${shareUrl}</a>`;
+    });
   </script>
 </body>
 </html>
