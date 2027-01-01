@@ -1,26 +1,36 @@
-function resolveDirectS3Url(rawUrl, env) {
+function encodeRfc3986(str) {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()
+  );
+}
+
+function encodeKeyPath(key) {
+  return String(key || '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeRfc3986(seg))
+    .join('/');
+}
+
+function extractCleanKey(rawUrl) {
   if (!rawUrl) return '';
   const str = String(rawUrl).trim();
-
-  if (/^https?:\/\//i.test(str)) return str;
-
-  const cleanKey = str
+  if (/^https?:\/\//i.test(str)) {
+    try {
+      const parsed = new URL(str);
+      return decodeURIComponent(parsed.pathname)
+        .replace(/^\/?file\//i, '')
+        .replace(/^\/+/, '')
+        .split('?')[0];
+    } catch {
+      return '';
+    }
+  }
+  return decodeURIComponent(str)
     .replace(/^\/?file\//i, '')
     .replace(/^\/+/, '')
     .split('?')[0];
-
-  if (!cleanKey) return str;
-
-  if (env.S3_PUBLIC_BASE_URL) {
-    return `${env.S3_PUBLIC_BASE_URL.replace(/\/+$/, '')}/${cleanKey}`;
-  }
-
-  if (env.S3_ENDPOINT && env.S3_BUCKET) {
-    const endpoint = env.S3_ENDPOINT.replace(/\/+$/, '');
-    return `${endpoint}/${env.S3_BUCKET}/${cleanKey}`;
-  }
-
-  return str;
 }
 
 export async function onRequestGet(context) {
@@ -65,19 +75,23 @@ export async function onRequestGet(context) {
 
   const normalizedFiles = (entry?.files || []).map((f) => {
     const rawSource = f?.key || f?.path || f?.url || '';
-    const directUrl = resolveDirectS3Url(rawSource, env);
-    const cleanKey = String(rawSource)
-      .replace(/^https?:\/\/[^/]+\//i, '')
-      .replace(/^\/?file\//i, '')
-      .replace(/^\/+/, '')
-      .split('?')[0];
-    const fallbackFileUrl = cleanKey ? `${origin}/file/${encodeURIComponent(cleanKey).replace(/%2F/g, '/')}` : directUrl;
+    const cleanKey = extractCleanKey(rawSource);
+    const fileUrl = cleanKey
+      ? `${origin}/file/${encodeKeyPath(cleanKey)}`
+      : String(f?.url || '');
+
+    const cleanThumbKey = f?.thumb ? extractCleanKey(f.thumb) : '';
+    const thumbUrl = cleanThumbKey
+      ? `${origin}/file/${encodeKeyPath(cleanThumbKey)}`
+      : '';
 
     return {
       ...f,
-      url: directUrl,
-      fallbackUrl: fallbackFileUrl,
-      thumb: f?.thumb ? resolveDirectS3Url(f.thumb, env) : ''
+      url: fileUrl,
+      downloadUrl: fileUrl
+        ? `${fileUrl}${fileUrl.includes('?') ? '&' : '?'}download=1`
+        : '',
+      thumb: thumbUrl
     };
   });
 
@@ -135,8 +149,10 @@ export async function onRequestGet(context) {
     .file-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .file-info { min-width: 0; flex: 1; }
     .btn-dl { flex-shrink: 0; background: #059669; color: #fff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 8px 16px; border-radius: 10px; }
-    .media-wrap { background: #000; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    .media-wrap { background: #000; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     video, img.preview { width: 100%; max-height: 460px; object-fit: contain; background: #000; display: block; }
+    .vid-fallback { display: none; width: 100%; padding: 14px 16px; text-align: center; font-size: 13px; color: #cbd5e1; background: #111827; border-top: 1px solid #1f2937; }
+    .vid-fallback a { color: #34d399; font-weight: 600; text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -160,34 +176,37 @@ export async function onRequestGet(context) {
         const mime = f.mime || (/\\.mov$/i.test(f.name || '') ? 'video/quicktime' : 'video/mp4');
         if (f.is_video || /\\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) {
           const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
-          media = \`<div class="media-wrap"><video id="vid-\${idx}" controls playsinline preload="metadata" \${posterAttr}><source src="\${esc(f.url)}" type="\${esc(mime)}"></video></div>\`;
+          media = \`<div class="media-wrap">
+            <video id="vid-\${idx}" controls playsinline preload="metadata" \${posterAttr}>
+              <source src="\${esc(f.url)}">
+            </video>
+            <div id="vid-err-\${idx}" class="vid-fallback">
+              Codec video ini tidak didukung untuk diputar langsung di browser. <a href="\${esc(f.downloadUrl || f.url)}" download="\${esc(f.name)}">Download file</a> untuk memutarnya.
+            </div>
+          </div>\`;
         } else if (f.is_image || /\\.(jpe?g|png|webp|gif)$/i.test(f.name || '')) {
           media = \`<div class="media-wrap"><img class="preview" src="\${esc(f.url)}" alt="\${esc(f.name)}" loading="lazy" /></div>\`;
         }
         return \`<article class="card">
           <div class="file-head">
             <div class="file-info"><h2>\${esc(f.name)}</h2><p class="meta">\${esc(f.size_label || '')} &bull; \${esc(mime)}</p></div>
-            <a href="\${esc(f.fallbackUrl || f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
+            <a href="\${esc(f.downloadUrl || f.url)}" target="_blank" download="\${esc(f.name)}" class="btn-dl">Download</a>
           </div>\${media}
         </article>\`;
       }).join('');
 
       app.innerHTML = \`<div class="card"><div><h1>\${esc(data.title)}</h1><p class="meta">/d/\${esc(data.code)} &bull; \${(data.files || []).length} file\${data.created_at ? ' &bull; ' + esc(data.created_at) : ''}</p></div></div>\${cards}\`;
 
-      // Fallback otomatis ke /file/<key> (presigned 302) jika direct S3 gagal
       (data.files || []).forEach((f, idx) => {
         const vid = document.getElementById('vid-' + idx);
-        if (!vid || !f.fallbackUrl || f.fallbackUrl === f.url) return;
-        let triedFallback = false;
-        vid.addEventListener('error', () => {
-          if (triedFallback) return;
-          triedFallback = true;
-          const src = vid.querySelector('source');
-          if (src) {
-            src.src = f.fallbackUrl;
-            vid.load();
-          }
-        }, true);
+        const errBox = document.getElementById('vid-err-' + idx);
+        if (!vid) return;
+        const showFallback = () => {
+          if (errBox) errBox.style.display = 'block';
+        };
+        vid.addEventListener('error', showFallback, true);
+        const src = vid.querySelector('source');
+        if (src) src.addEventListener('error', showFallback, true);
       });
     }
 
