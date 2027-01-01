@@ -1,3 +1,36 @@
+const MIME_BY_EXT = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif'
+};
+
+function detectMimeType(fileName = '', fileType = '') {
+  if (fileType && fileType !== 'application/octet-stream') return fileType;
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+function encodeRfc3986(str) {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function encodePathKeepSlash(path) {
+  return String(path || '')
+    .replace(/^\/+/, '')
+    .split('/')
+    .map(seg => encodeRfc3986(seg))
+    .join('/');
+}
+
 async function hmacSha256(key, data) {
   const cryptoKey = await crypto.subtle.importKey(
     'raw',
@@ -12,11 +45,15 @@ async function hmacSha256(key, data) {
 async function sha256Hex(data) {
   const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const hash = await crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(hash))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 function toHex(buffer) {
-  return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(buffer))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 async function signS3Url(env, method, objectKey, expires = 3600) {
@@ -32,7 +69,10 @@ async function signS3Url(env, method, objectKey, expires = 3600) {
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const credential = `${env.S3_ACCESS_KEY}/${credentialScope}`;
 
-  const canonicalUri = `/${bucket}/${objectKey}`;
+  const cleanKey = String(objectKey || '').replace(/^\/+/, '');
+  const basePath = endpoint.pathname.replace(/\/+$/, '');
+  const canonicalUri = `${basePath}/${bucket}/${encodePathKeepSlash(cleanKey)}`;
+
   const queryParams = new URLSearchParams({
     'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
     'X-Amz-Credential': credential,
@@ -53,7 +93,7 @@ async function signS3Url(env, method, objectKey, expires = 3600) {
   const kSigning = await hmacSha256(kService, 'aws4_request');
   const signature = toHex(await hmacSha256(kSigning, stringToSign));
 
-  return `${endpoint.origin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
+  return `${endpoint.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
 }
 
 export async function onRequestPost(context) {
@@ -77,12 +117,16 @@ export async function onRequestPost(context) {
       }
 
       const safeName = (file.name || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const mimeType = detectMimeType(safeName, file.type);
       const objectKey = `${code}/${Date.now()}_${safeName}`;
       const uploadUrl = await signS3Url(env, 'PUT', objectKey, 3600);
 
       const s3Res = await fetch(uploadUrl, {
         method: 'PUT',
-        headers: { 'Content-Type': file.type || 'video/mp4' },
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Length': String(file.size)
+        },
         body: file.stream()
       });
 
@@ -91,8 +135,15 @@ export async function onRequestPost(context) {
         return Response.json({ error: `S3 Error (${s3Res.status}): ${errTxt}` }, { status: 500 });
       }
 
-      const publicUrl = `${url.origin}/file/${objectKey}`;
-      return Response.json({ ok: true, publicUrl, objectKey });
+      const encodedKey = encodePathKeepSlash(objectKey);
+      const publicUrl = `${url.origin}/file/${encodedKey}`;
+      return Response.json({
+        ok: true,
+        publicUrl,
+        objectKey,
+        mimeType,
+        size: file.size
+      });
     }
 
     // Jalur Aksi JSON (List, Save, Rename, Delete)
@@ -102,12 +153,14 @@ export async function onRequestPost(context) {
     }
 
     if (body.action === 'save') {
-      const { code, title, files } = body;
+      const code = String(body.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!code) return Response.json({ error: 'Kode folder tidak valid' }, { status: 400 });
+
       const folderData = {
         code,
-        title: title || 'root Gofile',
+        title: body.title || 'root Gofile',
         created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-        files
+        files: Array.isArray(body.files) ? body.files : []
       };
       await env.GOFILE_KV.put(`folder:${code}`, JSON.stringify(folderData));
       return Response.json({ ok: true, code });
