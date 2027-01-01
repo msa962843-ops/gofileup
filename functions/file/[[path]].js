@@ -87,7 +87,8 @@ async function createPresignedUrl({
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
 
   const cleanKey = key.replace(/^\/+/, "");
-  const canonicalUri = `${urlObj.pathname.replace(/\/+$/, "")}/${bucket}/${encodePathKeepSlash(cleanKey)}`;
+  const basePath = urlObj.pathname.replace(/\/+$/, "");
+  const canonicalUri = `${basePath}/${bucket}/${encodePathKeepSlash(cleanKey)}`;
 
   const queryEntries = [
     ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
@@ -147,6 +148,16 @@ async function createPresignedUrl({
 
 export async function onRequestGet(context) {
   const { params, env, request } = context;
+
+  if (
+    !env.S3_ENDPOINT ||
+    !env.S3_BUCKET ||
+    !env.S3_ACCESS_KEY ||
+    !env.S3_SECRET_KEY
+  ) {
+    return new Response("Konfigurasi S3 belum lengkap", { status: 500 });
+  }
+
   const decodedKey = safeDecodePath(params.path);
   if (!decodedKey) {
     return new Response("Path kosong", { status: 400 });
@@ -170,23 +181,29 @@ export async function onRequestGet(context) {
   }
 
   const expiresSec = 900;
-  const presignedUrl = await createPresignedUrl({
-    method: "GET",
-    endpoint: env.S3_ENDPOINT,
-    region: env.S3_REGION || "auto",
-    bucket: env.S3_BUCKET,
-    key: decodedKey,
-    accessKey: env.S3_ACCESS_KEY,
-    secretKey: env.S3_SECRET_KEY,
-    expiresSec,
-    forceDownload,
-  });
+  let presignedUrl;
+  try {
+    presignedUrl = await createPresignedUrl({
+      method: "GET",
+      endpoint: env.S3_ENDPOINT,
+      region: env.S3_REGION || "auto",
+      bucket: env.S3_BUCKET,
+      key: decodedKey,
+      accessKey: env.S3_ACCESS_KEY,
+      secretKey: env.S3_SECRET_KEY,
+      expiresSec,
+      forceDownload,
+    });
+  } catch {
+    return new Response("Gagal membuat presigned URL", { status: 500 });
+  }
 
   const mime = getMimeFromKey(decodedKey);
   const res = new Response(null, {
     status: 302,
     headers: {
       Location: presignedUrl,
+      Vary: "Range",
       "X-Content-Type-Options": "nosniff",
       "X-File-Mime": mime,
       "Cache-Control": bypassCache ? "no-store" : "public, max-age=30, s-maxage=300",
