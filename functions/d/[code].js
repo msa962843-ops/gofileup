@@ -177,7 +177,7 @@ export async function onRequestGet(context) {
         if (f.is_video || /\\.(mp4|mov|webm|m4v)$/i.test(f.name || '')) {
           const posterAttr = f.thumb ? \`poster="\${esc(f.thumb)}"\` : '';
           media = \`<div class="media-wrap">
-            <video id="vid-\${idx}" controls playsinline preload="metadata" \${posterAttr}>
+            <video id="vid-\${idx}" controls playsinline preload="auto" \${posterAttr}>
               <source src="\${esc(f.url)}">
             </video>
             <div id="vid-err-\${idx}" class="vid-fallback">
@@ -201,9 +201,20 @@ export async function onRequestGet(context) {
         const vid = document.getElementById('vid-' + idx);
         const errBox = document.getElementById('vid-err-' + idx);
         if (!vid) return;
+
         const showFallback = () => {
           if (errBox) errBox.style.display = 'block';
         };
+
+        let nudged = false;
+        vid.addEventListener('loadedmetadata', () => {
+          if (nudged || !isFinite(vid.duration) || vid.duration <= 0.2) return;
+          if (vid.readyState < 2) {
+            nudged = true;
+            try { vid.currentTime = Math.min(0.1, vid.duration / 2); } catch {}
+          }
+        }, { once: true });
+
         vid.addEventListener('error', showFallback, true);
         const src = vid.querySelector('source');
         if (src) src.addEventListener('error', showFallback, true);
