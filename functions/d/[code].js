@@ -18,7 +18,11 @@ export async function onRequestGet(context) {
     }
   }
 
-  let raw = await env.GOFILE_KV.get(`d:${code}`);
+  // Selaras dengan admin.js yang menyimpan ke prefix folder:${code}
+  let raw = await env.GOFILE_KV.get(`folder:${code}`);
+  if (!raw) {
+    raw = await env.GOFILE_KV.get(`d:${code}`);
+  }
   if (!raw) {
     raw = await env.GOFILE_KV.get(code);
   }
@@ -60,13 +64,13 @@ export async function onRequestGet(context) {
 
   const isVideoFile = (file) => {
     const name = file.name || file.key || "";
-    const mime = (file.type || "").toLowerCase();
+    const mime = (file.type || file.mimeType || "").toLowerCase();
     return mime.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(name);
   };
 
   const isImageFile = (file) => {
     const name = file.name || file.key || "";
-    const mime = (file.type || "").toLowerCase();
+    const mime = (file.type || file.mimeType || "").toLowerCase();
     return mime.startsWith("image/") || /\.(jpe?g|png|webp|gif)$/i.test(name);
   };
 
@@ -89,7 +93,7 @@ export async function onRequestGet(context) {
       const encodedKey = encodeURIComponent(key).replace(/%2F/g, "/");
       const fileUrl = `${origin}/file/${encodedKey}${bypassCache ? "?nocache=1" : ""}`;
       const downloadUrl = `${origin}/file/${encodedKey}?download=1`;
-      const mime = getMimeType(name, f.type);
+      const mime = getMimeType(name, f.type || f.mimeType);
 
       if (!key) {
         return `
