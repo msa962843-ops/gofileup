@@ -85,9 +85,20 @@ export async function onRequestGet(context) {
   const itemsHtml = files
     .map((f, idx) => {
       const name = f.name || f.key || "file";
-      const encodedKey = encodeURIComponent(f.key || "").replace(/%2F/g, "/");
-      const fileUrl = `${origin}/file/${encodedKey}`;
+      const key = String(f.key || "").replace(/^\/+/, "");
+      const encodedKey = encodeURIComponent(key).replace(/%2F/g, "/");
+      const fileUrl = `${origin}/file/${encodedKey}${bypassCache ? "?nocache=1" : ""}`;
+      const downloadUrl = `${origin}/file/${encodedKey}?download=1`;
       const mime = getMimeType(name, f.type);
+
+      if (!key) {
+        return `
+          <div class="media-card">
+            <div class="media-title">${escapeHtml(name)}</div>
+            <div class="hint">Key file kosong pada metadata.</div>
+          </div>
+        `;
+      }
 
       if (isVideoFile(f)) {
         return `
@@ -95,12 +106,11 @@ export async function onRequestGet(context) {
             <div class="media-title">${escapeHtml(name)}</div>
             <video controls playsinline preload="metadata" class="player" data-err-id="err-${idx}">
               <source src="${escapeHtml(fileUrl)}" type="${escapeHtml(mime)}">
-              <source src="${escapeHtml(fileUrl)}" type="video/mp4">
               Browser tidak mendukung pemutaran video ini.
             </video>
             <div id="err-${idx}" class="hint"></div>
             <div class="actions">
-              <a class="btn" href="${escapeHtml(fileUrl)}?download=1" download="${escapeHtml(name)}">Download Video</a>
+              <a class="btn" href="${escapeHtml(downloadUrl)}" download="${escapeHtml(name)}">Download Video</a>
             </div>
           </div>
         `;
@@ -112,7 +122,7 @@ export async function onRequestGet(context) {
             <div class="media-title">${escapeHtml(name)}</div>
             <img src="${escapeHtml(fileUrl)}" alt="${escapeHtml(name)}" class="preview-img" loading="lazy" />
             <div class="actions">
-              <a class="btn" href="${escapeHtml(fileUrl)}?download=1" download="${escapeHtml(name)}">Download Gambar</a>
+              <a class="btn" href="${escapeHtml(downloadUrl)}" download="${escapeHtml(name)}">Download Gambar</a>
             </div>
           </div>
         `;
@@ -122,7 +132,7 @@ export async function onRequestGet(context) {
         <div class="media-card">
           <div class="media-title">${escapeHtml(name)}</div>
           <div class="actions">
-            <a class="btn" href="${escapeHtml(fileUrl)}?download=1" download="${escapeHtml(name)}">Download File</a>
+            <a class="btn" href="${escapeHtml(downloadUrl)}" download="${escapeHtml(name)}">Download File</a>
           </div>
         </div>
       `;
