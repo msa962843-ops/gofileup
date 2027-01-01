@@ -11,7 +11,8 @@ const MIME_BY_EXT = {
 };
 
 function getMimeFromKey(key) {
-  const ext = (key.split(".").pop() || "").toLowerCase();
+  const clean = key.split("?")[0].split("#")[0];
+  const ext = (clean.split(".").pop() || "").toLowerCase();
   return MIME_BY_EXT[ext] || "application/octet-stream";
 }
 
@@ -27,6 +28,15 @@ function encodePathKeepSlash(path) {
     .split("/")
     .map((seg) => encodeRfc3986(seg))
     .join("/");
+}
+
+function safeDecodePath(rawPath) {
+  const joined = Array.isArray(rawPath) ? rawPath.join("/") : String(rawPath || "");
+  try {
+    return decodeURIComponent(joined);
+  } catch {
+    return joined;
+  }
 }
 
 async function hmacSha256(keyData, msg) {
@@ -65,7 +75,6 @@ async function createPresignedUrl({
   accessKey,
   secretKey,
   expiresSec = 900,
-  responseContentType,
   forceDownload = false,
 }) {
   const urlObj = new URL(endpoint);
@@ -88,9 +97,6 @@ async function createPresignedUrl({
     ["X-Amz-SignedHeaders", "host"],
   ];
 
-  if (responseContentType) {
-    queryEntries.push(["response-content-type", responseContentType]);
-  }
   if (forceDownload) {
     const filename = cleanKey.split("/").pop() || "file";
     queryEntries.push([
@@ -141,14 +147,14 @@ async function createPresignedUrl({
 
 export async function onRequestGet(context) {
   const { params, env, request } = context;
-  const rawPath = Array.isArray(params.path) ? params.path.join("/") : params.path;
-  if (!rawPath) {
+  const decodedKey = safeDecodePath(params.path);
+  if (!decodedKey) {
     return new Response("Path kosong", { status: 400 });
   }
 
   const reqUrl = new URL(request.url);
   const forceDownload = reqUrl.searchParams.get("download") === "1";
-  const mime = getMimeFromKey(rawPath);
+  const bypassCache = reqUrl.searchParams.get("nocache") === "1";
 
   const cache = caches.default;
   const cacheKey = new Request(
@@ -156,35 +162,40 @@ export async function onRequestGet(context) {
     { method: "GET" }
   );
 
-  const cached = await cache.match(cacheKey);
-  if (cached) {
-    return cached;
+  if (!bypassCache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
   }
 
-  const expiresSec = 900; // 15 menit
+  const expiresSec = 900;
   const presignedUrl = await createPresignedUrl({
     method: "GET",
     endpoint: env.S3_ENDPOINT,
     region: env.S3_REGION || "auto",
     bucket: env.S3_BUCKET,
-    key: decodeURIComponent(rawPath),
+    key: decodedKey,
     accessKey: env.S3_ACCESS_KEY,
     secretKey: env.S3_SECRET_KEY,
     expiresSec,
-    responseContentType: mime,
     forceDownload,
   });
 
+  const mime = getMimeFromKey(decodedKey);
   const res = new Response(null, {
     status: 302,
     headers: {
       Location: presignedUrl,
-      // Lebih pendek dari expiresSec agar tidak redirect ke URL yang sudah expired
-      "Cache-Control": "public, max-age=60, s-maxage=600",
+      "X-Content-Type-Options": "nosniff",
+      "X-File-Mime": mime,
+      "Cache-Control": bypassCache ? "no-store" : "public, max-age=30, s-maxage=300",
       "Access-Control-Allow-Origin": "*",
     },
   });
 
-  context.waitUntil(cache.put(cacheKey, res.clone()));
+  if (!bypassCache) {
+    context.waitUntil(cache.put(cacheKey, res.clone()));
+  }
   return res;
 }
