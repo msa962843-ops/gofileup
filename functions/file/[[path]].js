@@ -1,97 +1,190 @@
-async function hmacSha256(key, data) {
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    typeof key === 'string' ? new TextEncoder().encode(key) : key,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
+const MIME_BY_EXT = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+function getMimeFromKey(key) {
+  const ext = (key.split(".").pop() || "").toLowerCase();
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+
+function encodeRfc3986(str) {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
   );
-  return await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(data));
 }
 
-async function sha256Hex(data) {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
-  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+function encodePathKeepSlash(path) {
+  return path
+    .split("/")
+    .map((seg) => encodeRfc3986(seg))
+    .join("/");
 }
 
-function toHex(buffer) {
-  return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+async function hmacSha256(keyData, msg) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyData,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg))
+  );
 }
 
-function encodeS3Key(key) {
-  return key
-    .split('/')
-    .filter(Boolean)
-    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/');
+async function sha256Hex(msg) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(msg)
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function toHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function createPresignedUrl({
+  method,
+  endpoint,
+  region,
+  bucket,
+  key,
+  accessKey,
+  secretKey,
+  expiresSec = 900,
+  responseContentType,
+  forceDownload = false,
+}) {
+  const urlObj = new URL(endpoint);
+  const host = urlObj.host;
+  const service = "s3";
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+  const dateStamp = amzDate.slice(0, 8);
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+
+  const cleanKey = key.replace(/^\/+/, "");
+  const canonicalUri = `${urlObj.pathname.replace(/\/+$/, "")}/${bucket}/${encodePathKeepSlash(cleanKey)}`;
+
+  const queryEntries = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${accessKey}/${credentialScope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expiresSec)],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
+
+  if (responseContentType) {
+    queryEntries.push(["response-content-type", responseContentType]);
+  }
+  if (forceDownload) {
+    const filename = cleanKey.split("/").pop() || "file";
+    queryEntries.push([
+      "response-content-disposition",
+      `attachment; filename="${filename.replace(/"/g, "")}"`,
+    ]);
+  }
+
+  queryEntries.sort((a, b) =>
+    a[0] === b[0] ? (a[1] < b[1] ? -1 : 1) : a[0] < b[0] ? -1 : 1
+  );
+
+  const canonicalQueryString = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
+
+  const canonicalHeaders = `host:${host}\n`;
+  const signedHeaders = "host";
+  const payloadHash = "UNSIGNED-PAYLOAD";
+
+  const canonicalRequest = [
+    method,
+    canonicalUri,
+    canonicalQueryString,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = await hmacSha256(
+    new TextEncoder().encode(`AWS4${secretKey}`),
+    dateStamp
+  );
+  const kRegion = await hmacSha256(kDate, region);
+  const kService = await hmacSha256(kRegion, service);
+  const kSigning = await hmacSha256(kService, "aws4_request");
+  const signature = toHex(await hmacSha256(kSigning, stringToSign));
+
+  return `${urlObj.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
 }
 
 export async function onRequestGet(context) {
-  const { params, env, request, waitUntil } = context;
-  const rawPath = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
-  const objectKey = rawPath.replace(/^\/+/, '').replace(/\.\./g, '');
-
-  if (!objectKey) {
-    return new Response('Not found', { status: 404 });
+  const { params, env, request } = context;
+  const rawPath = Array.isArray(params.path) ? params.path.join("/") : params.path;
+  if (!rawPath) {
+    return new Response("Path kosong", { status: 400 });
   }
 
-  const endpoint = new URL(env.S3_ENDPOINT);
-  const bucket = env.S3_BUCKET;
-  const region = env.S3_REGION || 'auto';
-  const service = 's3';
+  const reqUrl = new URL(request.url);
+  const forceDownload = reqUrl.searchParams.get("download") === "1";
+  const mime = getMimeFromKey(rawPath);
 
-  const encodedKey = encodeS3Key(objectKey);
-  const canonicalUri = `/${bucket}/${encodedKey}`;
-  const host = endpoint.host;
-
-  // 1. Cek Edge Cache untuk respons 302 (lebih pendek dari X-Amz-Expires)
   const cache = caches.default;
-  const cacheKey = new Request(`${new URL(request.url).origin}/file/${encodedKey}`, { method: 'GET' });
+  const cacheKey = new Request(
+    `${reqUrl.origin}${reqUrl.pathname}${forceDownload ? "?download=1" : ""}`,
+    { method: "GET" }
+  );
+
   const cached = await cache.match(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    return cached;
+  }
 
-  // 2. Hitung AWS SigV4 Presigned URL hanya saat cache miss
-  const expiresSec = 14400; // 4 jam
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const dateStamp = amzDate.slice(0, 8);
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const credential = `${env.S3_ACCESS_KEY}/${credentialScope}`;
-
-  const queryParams = new URLSearchParams({
-    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-    'X-Amz-Credential': credential,
-    'X-Amz-Date': amzDate,
-    'X-Amz-Expires': String(expiresSec),
-    'X-Amz-SignedHeaders': 'host'
+  const expiresSec = 900; // 15 menit
+  const presignedUrl = await createPresignedUrl({
+    method: "GET",
+    endpoint: env.S3_ENDPOINT,
+    region: env.S3_REGION || "auto",
+    bucket: env.S3_BUCKET,
+    key: decodeURIComponent(rawPath),
+    accessKey: env.S3_ACCESS_KEY,
+    secretKey: env.S3_SECRET_KEY,
+    expiresSec,
+    responseContentType: mime,
+    forceDownload,
   });
-  queryParams.sort();
 
-  const canonicalQueryString = queryParams.toString();
-  const canonicalHeaders = `host:${host}\n`;
-  const canonicalRequest = `GET\n${canonicalUri}\n${canonicalQueryString}\n${canonicalHeaders}\nhost\nUNSIGNED-PAYLOAD`;
-
-  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${credentialScope}\n${await sha256Hex(canonicalRequest)}`;
-  const kDate = await hmacSha256(`AWS4${env.S3_SECRET_KEY}`, dateStamp);
-  const kRegion = await hmacSha256(kDate, region);
-  const kService = await hmacSha256(kRegion, service);
-  const kSigning = await hmacSha256(kService, 'aws4_request');
-  const signature = toHex(await hmacSha256(kSigning, stringToSign));
-
-  const signedGetUrl = `${endpoint.origin}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
-
-  const response = new Response(null, {
+  const res = new Response(null, {
     status: 302,
     headers: {
-      'Location': signedGetUrl,
-      'Cache-Control': 'public, max-age=600, s-maxage=900',
-      'X-Robots-Tag': 'noindex, nofollow'
-    }
+      Location: presignedUrl,
+      // Lebih pendek dari expiresSec agar tidak redirect ke URL yang sudah expired
+      "Cache-Control": "public, max-age=60, s-maxage=600",
+      "Access-Control-Allow-Origin": "*",
+    },
   });
 
-  if (typeof waitUntil === 'function') {
-    waitUntil(cache.put(cacheKey, response.clone()));
-  }
-
-  return response;
+  context.waitUntil(cache.put(cacheKey, res.clone()));
+  return res;
 }
