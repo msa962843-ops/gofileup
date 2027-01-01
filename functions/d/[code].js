@@ -46,14 +46,22 @@ export async function onRequestGet(context) {
 
   const cacheKey = new Request(`${origin}/d/${encodeURIComponent(code)}`, { method: 'GET' });
   const cache = caches.default;
-  if (!bypassCache) {
-    const cached = await cache.match(cacheKey);
-    if (cached) return cached;
+  if (!bypassCache && cache) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    } catch {
+      // Abaikan error cache API
+    }
   }
 
-  let rawData = await env.GOFILE_KV.get(`folder:${code}`);
-  if (!rawData) rawData = await env.GOFILE_KV.get(`d:${code}`);
-  if (!rawData) rawData = await env.GOFILE_KV.get(code);
+  const kv = env?.GOFILE_KV;
+  let rawData = null;
+  if (kv && typeof kv.get === 'function') {
+    rawData = await kv.get(`folder:${code}`);
+    if (!rawData) rawData = await kv.get(`d:${code}`);
+    if (!rawData) rawData = await kv.get(code);
+  }
 
   let entry = null;
   if (rawData) {
@@ -253,7 +261,7 @@ export async function onRequestGet(context) {
       ? 'no-store'
       : entry
         ? 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
-        : 'public, max-age=30, s-maxage=60'
+        : 'no-store'
   };
 
   const response = new Response(html, {
@@ -261,7 +269,7 @@ export async function onRequestGet(context) {
     headers
   });
 
-  if (!bypassCache && typeof waitUntil === 'function') {
+  if (!bypassCache && entry && cache && typeof waitUntil === 'function') {
     waitUntil(cache.put(cacheKey, response.clone()));
   }
 
