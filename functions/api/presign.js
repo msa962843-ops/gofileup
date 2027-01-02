@@ -121,7 +121,7 @@ async function signS3Url(env, method, objectKey, expires = 3600) {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Password'
 };
 
 export async function onRequestOptions() {
@@ -133,7 +133,8 @@ export async function onRequestPost(context) {
   const url = new URL(request.url);
 
   try {
-    if (!env?.ADMIN_PASSWORD) {
+    const expectedPassword = String(env?.ADMIN_PASSWORD || '').trim();
+    if (!expectedPassword) {
       return Response.json(
         { error: 'ADMIN_PASSWORD belum diatur di env' },
         { status: 500, headers: CORS_HEADERS }
@@ -148,7 +149,7 @@ export async function onRequestPost(context) {
       );
     }
 
-    let body;
+    let body = {};
     try {
       body = await request.json();
     } catch {
@@ -158,7 +159,16 @@ export async function onRequestPost(context) {
       );
     }
 
-    if (String(body?.password || '') !== String(env.ADMIN_PASSWORD)) {
+    const headerPass =
+      request.headers.get('x-admin-password') ||
+      request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+      '';
+
+    const suppliedPassword = String(
+      body?.password ?? body?.adminPassword ?? headerPass ?? ''
+    ).trim();
+
+    if (!suppliedPassword || suppliedPassword !== expectedPassword) {
       return Response.json(
         { error: 'Password Admin salah!' },
         { status: 401, headers: CORS_HEADERS }
