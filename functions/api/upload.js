@@ -118,15 +118,25 @@ async function signS3Url(env, method, objectKey, expires = 3600) {
   return `${endpoint.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
 }
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Password'
+};
+
+function extractPassword(request, body = null) {
+  const headerPass =
+    request.headers.get('x-admin-password') ||
+    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
+    '';
+
+  return String(
+    body?.password ?? body?.adminPassword ?? headerPass ?? ''
+  ).trim();
+}
+
 export async function onRequestOptions() {
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    }
-  });
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
 export async function onRequestPost(context) {
@@ -135,33 +145,51 @@ export async function onRequestPost(context) {
   const contentType = request.headers.get('content-type') || '';
 
   try {
-    if (!env?.ADMIN_PASSWORD) {
-      return Response.json({ error: 'ADMIN_PASSWORD belum diatur di env' }, { status: 500 });
+    const expectedPassword = String(env?.ADMIN_PASSWORD || '').trim();
+    if (!expectedPassword) {
+      return Response.json(
+        { error: 'ADMIN_PASSWORD belum diatur di env' },
+        { status: 500, headers: CORS_HEADERS }
+      );
     }
 
-    // Jalur Upload File Langsung via FormData
+    // 1. Jalur Upload File Langsung via FormData (tanpa CORS S3 dari browser)
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
-      const password = String(formData.get('password') || '');
-      if (password !== env.ADMIN_PASSWORD) {
-        return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
+      const suppliedPassword = extractPassword(request, {
+        password: formData.get('password'),
+        adminPassword: formData.get('adminPassword')
+      });
+
+      if (!suppliedPassword || suppliedPassword !== expectedPassword) {
+        return Response.json(
+          { error: 'Password Admin salah!' },
+          { status: 401, headers: CORS_HEADERS }
+        );
       }
 
       const missingEnv = getMissingS3Env(env);
       if (missingEnv.length > 0) {
         return Response.json(
           { error: `Konfigurasi S3 belum lengkap: ${missingEnv.join(', ')}` },
-          { status: 500 }
+          { status: 500, headers: CORS_HEADERS }
         );
       }
 
       const file = formData.get('file');
-      const code = String(formData.get('code') || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+      const code =
+        String(formData.get('code') || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '') ||
+        Math.random().toString(36).slice(2, 8);
+
       if (!file || typeof file === 'string') {
-        return Response.json({ error: 'File tidak ditemukan' }, { status: 400 });
+        return Response.json(
+          { error: 'File tidak ditemukan' },
+          { status: 400, headers: CORS_HEADERS }
+        );
       }
 
-      const safeName = (file.name || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeName = (file.name || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_') || 'video.mp4';
       const mimeType = detectMimeType(safeName, file.type);
       const objectKey = `${code}/${Date.now()}_${safeName}`;
       const uploadUrl = await signS3Url(env, 'PUT', objectKey, 3600);
@@ -179,41 +207,61 @@ export async function onRequestPost(context) {
         const errTxt = await s3Res.text().catch(() => '');
         return Response.json(
           { error: `S3 Error (${s3Res.status}): ${errTxt || 'Upload gagal'}` },
-          { status: 502 }
+          { status: 502, headers: CORS_HEADERS }
         );
       }
 
       const encodedKey = encodePathKeepSlash(objectKey);
       const publicUrl = `${url.origin}/file/${encodedKey}`;
-      return Response.json({
-        ok: true,
-        publicUrl,
-        objectKey,
-        mimeType,
-        size: file.size
-      });
+
+      return Response.json(
+        {
+          ok: true,
+          code,
+          publicUrl,
+          objectKey,
+          mimeType,
+          size: file.size
+        },
+        { status: 200, headers: CORS_HEADERS }
+      );
     }
 
-    // Jalur Aksi JSON (List, Save, Rename, Delete)
+    // 2. Jalur Aksi JSON (save, list, rename, delete)
     let body;
     try {
       body = await request.json();
     } catch {
-      return Response.json({ error: 'Body JSON tidak valid' }, { status: 400 });
+      return Response.json(
+        { error: 'Body JSON tidak valid' },
+        { status: 400, headers: CORS_HEADERS }
+      );
     }
 
-    if (body?.password !== env.ADMIN_PASSWORD) {
-      return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
+    const suppliedPassword = extractPassword(request, body);
+    if (!suppliedPassword || suppliedPassword !== expectedPassword) {
+      return Response.json(
+        { error: 'Password Admin salah!' },
+        { status: 401, headers: CORS_HEADERS }
+      );
     }
 
     const kv = env?.GOFILE_KV;
     if (!kv) {
-      return Response.json({ error: 'Binding GOFILE_KV belum diatur' }, { status: 500 });
+      return Response.json(
+        { error: 'Binding GOFILE_KV belum diatur' },
+        { status: 500, headers: CORS_HEADERS }
+      );
     }
 
-    if (body.action === 'save') {
+    if (body?.action === 'save') {
       const code = String(body.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
-      if (!code) return Response.json({ error: 'Kode folder tidak valid' }, { status: 400 });
+      if (!code) {
+        return Response.json(
+          { error: 'Kode folder tidak valid' },
+          { status: 400, headers: CORS_HEADERS }
+        );
+      }
 
       const folderData = {
         code,
@@ -221,11 +269,12 @@ export async function onRequestPost(context) {
         created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
         files: Array.isArray(body.files) ? body.files : []
       };
+
       await kv.put(`folder:${code}`, JSON.stringify(folderData));
-      return Response.json({ ok: true, code });
+      return Response.json({ ok: true, code }, { status: 200, headers: CORS_HEADERS });
     }
 
-    if (body.action === 'list') {
+    if (body?.action === 'list') {
       const list = await kv.list({ prefix: 'folder:' });
       const folders = [];
       for (const k of list.keys) {
@@ -239,25 +288,30 @@ export async function onRequestPost(context) {
         }
       }
       folders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-      return Response.json({ folders });
+      return Response.json({ folders }, { status: 200, headers: CORS_HEADERS });
     }
 
-    if (body.action === 'rename') {
+    if (body?.action === 'rename') {
       const raw = await kv.get(`folder:${body.code}`);
-      if (!raw) return Response.json({ error: 'Folder tidak ditemukan' }, { status: 404 });
+      if (!raw) {
+        return Response.json(
+          { error: 'Folder tidak ditemukan' },
+          { status: 404, headers: CORS_HEADERS }
+        );
+      }
       const data = JSON.parse(raw);
       data.title = body.title;
       await kv.put(`folder:${body.code}`, JSON.stringify(data));
-      return Response.json({ ok: true });
+      return Response.json({ ok: true }, { status: 200, headers: CORS_HEADERS });
     }
 
-    if (body.action === 'delete') {
+    if (body?.action === 'delete') {
       const raw = await kv.get(`folder:${body.code}`);
       if (raw) {
         const data = JSON.parse(raw);
         const missingEnv = getMissingS3Env(env);
         if (missingEnv.length === 0) {
-          for (const f of (data.files || [])) {
+          for (const f of data.files || []) {
             if (f.key) {
               const delUrl = await signS3Url(env, 'DELETE', f.key, 300);
               await fetch(delUrl, { method: 'DELETE' }).catch(() => {});
@@ -266,11 +320,17 @@ export async function onRequestPost(context) {
         }
       }
       await kv.delete(`folder:${body.code}`);
-      return Response.json({ ok: true });
+      return Response.json({ ok: true }, { status: 200, headers: CORS_HEADERS });
     }
 
-    return Response.json({ error: 'Aksi tidak dikenal' }, { status: 400 });
+    return Response.json(
+      { error: 'Aksi tidak dikenal' },
+      { status: 400, headers: CORS_HEADERS }
+    );
   } catch (err) {
-    return Response.json({ error: err?.message || 'Internal Server Error' }, { status: 500 });
+    return Response.json(
+      { error: err?.message || 'Internal Server Error' },
+      { status: 500, headers: CORS_HEADERS }
+    );
   }
 }
