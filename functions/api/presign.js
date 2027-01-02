@@ -1,14 +1,20 @@
 const MIME_BY_EXT = {
-  mp4: "video/mp4",
-  m4v: "video/mp4",
-  mov: "video/quicktime",
-  webm: "video/webm",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  gif: "image/gif",
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif'
 };
+
+function detectMimeType(fileName = '', fileType = '') {
+  if (fileType && fileType !== 'application/octet-stream') return fileType;
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
 
 function encodeRfc3986(str) {
   return encodeURIComponent(str).replace(
@@ -18,135 +24,253 @@ function encodeRfc3986(str) {
 }
 
 function encodePathKeepSlash(path) {
-  return path.split("/").map(encodeRfc3986).join("/");
+  return String(path || '')
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeRfc3986(seg))
+    .join('/');
 }
 
-async function hmacSha256(keyData, msg) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    keyData,
-    { name: "HMAC", hash: "SHA-256" },
+async function hmacSha256(key, data) {
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    typeof key === 'string' ? new TextEncoder().encode(key) : key,
+    { name: 'HMAC', hash: 'SHA-256' },
     false,
-    ["sign"]
+    ['sign']
   );
-  return new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg))
-  );
+  return crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(data));
 }
 
-async function sha256Hex(msg) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(msg)
-  );
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+async function sha256Hex(data) {
+  const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const hash = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
-function toHex(bytes) {
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+function toHex(buffer) {
+  return Array.from(new Uint8Array(buffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function getMissingS3Env(env) {
+  const required = ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'];
+  return required.filter((k) => !String(env?.[k] || '').trim());
+}
+
+async function signS3Url(env, method, objectKey, expires = 3600) {
+  const endpoint = new URL(String(env.S3_ENDPOINT).replace(/\/+$/, ''));
+  const host = endpoint.host;
+  const bucket = String(env.S3_BUCKET).trim();
+  const region = String(env.S3_REGION || 'auto').trim();
+  const service = 's3';
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const credential = `${String(env.S3_ACCESS_KEY).trim()}/${credentialScope}`;
+
+  const cleanKey = String(objectKey || '').replace(/^\/+/, '');
+  const basePath = endpoint.pathname.replace(/\/+$/, '');
+  const canonicalUri = `${basePath}/${bucket}/${encodePathKeepSlash(cleanKey)}`;
+
+  const entries = [
+    ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+    ['X-Amz-Credential', credential],
+    ['X-Amz-Date', amzDate],
+    ['X-Amz-Expires', String(Math.min(Math.max(Number(expires) || 3600, 60), 604800))],
+    ['X-Amz-SignedHeaders', 'host']
+  ];
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const canonicalQueryString = entries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join('&');
+
+  const canonicalHeaders = `host:${host}\n`;
+  const canonicalRequest = [
+    method,
+    canonicalUri,
+    canonicalQueryString,
+    canonicalHeaders,
+    'host',
+    'UNSIGNED-PAYLOAD'
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest)
+  ].join('\n');
+
+  const kDate = await hmacSha256(`AWS4${String(env.S3_SECRET_KEY).trim()}`, dateStamp);
+  const kRegion = await hmacSha256(kDate, region);
+  const kService = await hmacSha256(kRegion, service);
+  const kSigning = await hmacSha256(kService, 'aws4_request');
+  const signature = toHex(await hmacSha256(kSigning, stringToSign));
+
+  return `${endpoint.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
+}
+
+export async function onRequestOptions() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    }
+  });
 }
 
 export async function onRequestPost(context) {
   const { request, env } = context;
+  const url = new URL(request.url);
+  const contentType = request.headers.get('content-type') || '';
 
-  let body;
   try {
-    body = await request.json();
-  } catch {
-    return new Response(JSON.stringify({ error: "JSON tidak valid" }), {
-      status: 400,
-      headers: { "Content-Type": "application/json" },
-    });
+    if (!env?.ADMIN_PASSWORD) {
+      return Response.json({ error: 'ADMIN_PASSWORD belum diatur di env' }, { status: 500 });
+    }
+
+    // Jalur Upload File Langsung via FormData
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await request.formData();
+      const password = String(formData.get('password') || '');
+      if (password !== env.ADMIN_PASSWORD) {
+        return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
+      }
+
+      const missingEnv = getMissingS3Env(env);
+      if (missingEnv.length > 0) {
+        return Response.json(
+          { error: `Konfigurasi S3 belum lengkap: ${missingEnv.join(', ')}` },
+          { status: 500 }
+        );
+      }
+
+      const file = formData.get('file');
+      const code = String(formData.get('code') || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!file || typeof file === 'string') {
+        return Response.json({ error: 'File tidak ditemukan' }, { status: 400 });
+      }
+
+      const safeName = (file.name || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const mimeType = detectMimeType(safeName, file.type);
+      const objectKey = `${code}/${Date.now()}_${safeName}`;
+      const uploadUrl = await signS3Url(env, 'PUT', objectKey, 3600);
+
+      // Jangan set Content-Length manual saat memakai stream()
+      const s3Res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': mimeType
+        },
+        body: file.stream()
+      });
+
+      if (!s3Res.ok) {
+        const errTxt = await s3Res.text().catch(() => '');
+        return Response.json(
+          { error: `S3 Error (${s3Res.status}): ${errTxt || 'Upload gagal'}` },
+          { status: 502 }
+        );
+      }
+
+      const encodedKey = encodePathKeepSlash(objectKey);
+      const publicUrl = `${url.origin}/file/${encodedKey}`;
+      return Response.json({
+        ok: true,
+        publicUrl,
+        objectKey,
+        mimeType,
+        size: file.size
+      });
+    }
+
+    // Jalur Aksi JSON (List, Save, Rename, Delete)
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return Response.json({ error: 'Body JSON tidak valid' }, { status: 400 });
+    }
+
+    if (body?.password !== env.ADMIN_PASSWORD) {
+      return Response.json({ error: 'Password Admin salah!' }, { status: 401 });
+    }
+
+    const kv = env?.GOFILE_KV;
+    if (!kv) {
+      return Response.json({ error: 'Binding GOFILE_KV belum diatur' }, { status: 500 });
+    }
+
+    if (body.action === 'save') {
+      const code = String(body.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!code) return Response.json({ error: 'Kode folder tidak valid' }, { status: 400 });
+
+      const folderData = {
+        code,
+        title: body.title || 'root Gofile',
+        created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        files: Array.isArray(body.files) ? body.files : []
+      };
+      await kv.put(`folder:${code}`, JSON.stringify(folderData));
+      return Response.json({ ok: true, code });
+    }
+
+    if (body.action === 'list') {
+      const list = await kv.list({ prefix: 'folder:' });
+      const folders = [];
+      for (const k of list.keys) {
+        const raw = await kv.get(k.name);
+        if (raw) {
+          try {
+            folders.push(JSON.parse(raw));
+          } catch {
+            // Lewati entri korup
+          }
+        }
+      }
+      folders.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+      return Response.json({ folders });
+    }
+
+    if (body.action === 'rename') {
+      const raw = await kv.get(`folder:${body.code}`);
+      if (!raw) return Response.json({ error: 'Folder tidak ditemukan' }, { status: 404 });
+      const data = JSON.parse(raw);
+      data.title = body.title;
+      await kv.put(`folder:${body.code}`, JSON.stringify(data));
+      return Response.json({ ok: true });
+    }
+
+    if (body.action === 'delete') {
+      const raw = await kv.get(`folder:${body.code}`);
+      if (raw) {
+        const data = JSON.parse(raw);
+        const missingEnv = getMissingS3Env(env);
+        if (missingEnv.length === 0) {
+          for (const f of (data.files || [])) {
+            if (f.key) {
+              const delUrl = await signS3Url(env, 'DELETE', f.key, 300);
+              await fetch(delUrl, { method: 'DELETE' }).catch(() => {});
+            }
+          }
+        }
+      }
+      await kv.delete(`folder:${body.code}`);
+      return Response.json({ ok: true });
+    }
+
+    return Response.json({ error: 'Aksi tidak dikenal' }, { status: 400 });
+  } catch (err) {
+    return Response.json({ error: err?.message || 'Internal Server Error' }, { status: 500 });
   }
-
-  const { filename, contentType, adminPassword, code, title } = body || {};
-  if (!adminPassword || adminPassword !== env.ADMIN_PASSWORD) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
-
-  const safeName = (filename || "video.mov").replace(/[^a-zA-Z0-9._-]/g, "_");
-  const ext = (safeName.split(".").pop() || "").toLowerCase();
-  const resolvedType =
-    contentType && contentType !== "application/octet-stream"
-      ? contentType
-      : MIME_BY_EXT[ext] || "application/octet-stream";
-
-  const folderCode = code || Math.random().toString(36).slice(2, 8);
-  const key = `uploads/${folderCode}/${Date.now()}-${safeName}`;
-
-  const urlObj = new URL(env.S3_ENDPOINT);
-  const host = urlObj.host;
-  const region = env.S3_REGION || "auto";
-  const service = "s3";
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
-  const dateStamp = amzDate.slice(0, 8);
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-
-  const canonicalUri = `${urlObj.pathname.replace(/\/+$/, "")}/${env.S3_BUCKET}/${encodePathKeepSlash(key)}`;
-  const queryEntries = [
-    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
-    ["X-Amz-Credential", `${env.S3_ACCESS_KEY}/${credentialScope}`],
-    ["X-Amz-Date", amzDate],
-    ["X-Amz-Expires", "900"],
-    ["X-Amz-SignedHeaders", "host"],
-  ].sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : 1) : a[0] < b[0] ? -1 : 1));
-
-  const canonicalQueryString = queryEntries
-    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
-    .join("&");
-
-  const canonicalRequest = [
-    "PUT",
-    canonicalUri,
-    canonicalQueryString,
-    `host:${host}\n`,
-    "host",
-    "UNSIGNED-PAYLOAD",
-  ].join("\n");
-
-  const stringToSign = [
-    "AWS4-HMAC-SHA256",
-    amzDate,
-    credentialScope,
-    await sha256Hex(canonicalRequest),
-  ].join("\n");
-
-  const kDate = await hmacSha256(
-    new TextEncoder().encode(`AWS4${env.S3_SECRET_KEY}`),
-    dateStamp
-  );
-  const kRegion = await hmacSha256(kDate, region);
-  const kService = await hmacSha256(kRegion, service);
-  const kSigning = await hmacSha256(kService, "aws4_request");
-  const signature = toHex(await hmacSha256(kSigning, stringToSign));
-
-  const uploadUrl = `${urlObj.protocol}//${host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
-
-  // Simpan / perbarui metadata di KV
-  const existingRaw = await env.GOFILE_KV.get(`d:${folderCode}`);
-  let meta = existingRaw ? JSON.parse(existingRaw) : {
-    title: title || safeName,
-    files: [],
-  };
-  if (title) meta.title = title;
-  meta.files.push({ name: safeName, key, type: resolvedType });
-
-  await env.GOFILE_KV.put(`d:${folderCode}`, JSON.stringify(meta));
-
-  return new Response(
-    JSON.stringify({
-      code: folderCode,
-      key,
-      contentType: resolvedType,
-      uploadUrl,
-      shareUrl: `${new URL(request.url).origin}/d/${folderCode}`,
-    }),
-    { status: 200, headers: { "Content-Type": "application/json" } }
-  );
 }
